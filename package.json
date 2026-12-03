@@ -1,16 +1,14 @@
 {
   "private": true,
-  "name": "template-for-proposals",
-  "description": "A repository template for ECMAScript proposals.",
+  "name": "proposal-bitset",
+  "description": "TC39 proposal: BitSet, an ArrayBuffer-backed set of non-negative integers",
+  "type": "module",
   "scripts": {
     "start": "npm run build-loose -- --watch",
     "build": "npm run build-loose -- --strict",
-    "build-loose": "node -e 'fs.mkdirSync(\"build\", { recursive: true })' && ecmarkup --load-biblio @tc39/ecma262-biblio --verbose spec.emu build/index.html --lint-spec"
-  },
-  "homepage": "https://github.com/tc39/template-for-proposals#readme",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/tc39/template-for-proposals.git"
+    "build-loose": "node -e 'fs.mkdirSync(\"build\", { recursive: true })' && ecmarkup --load-biblio @tc39/ecma262-biblio --verbose spec.emu build/index.html --lint-spec",
+    "test": "node --test test/",
+    "slides": "npx @slidev/cli slides.md"
   },
   "license": "MIT",
   "devDependencies": {
@@ -21,6 +19,10 @@
     "tmp": "^0.2.3"
   },
   "engines": {
-    "node": ">= 18"
+    "node": ">= 22"
+  },
+  "dependencies": {
+    "@slidev/cli": "^52.14.1",
+    "@slidev/theme-default": "^0.25.0"
   }
 }

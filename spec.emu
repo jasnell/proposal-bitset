@@ -4,36 +4,1582 @@
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/8.4/styles/github.min.css">
 <script src="./spec.js"></script>
 <pre class="metadata">
-title: Proposal Title Goes Here
-stage: -1
-contributors: Your Name(s) Here
+title: BitSet
+stage: 0
+contributors: BitSet proposal champions
 </pre>
 
-<emu-clause id="sec-demo-clause">
-  <h1>This is an emu-clause</h1>
-  <p>This is an algorithm:</p>
-  <emu-alg>
-    1. Let _proposal_ be *undefined*.
-    1. If IsAccepted(_proposal_) is *true*, then
-      1. Let _stage_ be *0*<sub>ℤ</sub>.
-    1. Else,
-      1. Let _stage_ be *-1*<sub>ℤ</sub>.
-    1. Return ? ToString(_stage_).
-  </emu-alg>
+<emu-clause id="sec-bitset-intro">
+  <h1>Introduction</h1>
+  <p>This proposal adds a built-in `BitSet`: a set of non-negative integers stored as bits in an ArrayBuffer or SharedArrayBuffer. Bit _k_ of a BitSet is stored in the byte at index floor(_k_ / 8) relative to the view's byte offset, at bit position _k_ modulo 8 counting from the least significant bit (LSB-0). The capacity of a BitSet, in bits, is always 8 times the byte length of its view. A BitSet over a resizable ArrayBuffer or growable SharedArrayBuffer that tracks the buffer's length is <em>growable</em>; a BitSet over an immutable ArrayBuffer is read-only.</p>
+  <p>BitSet satisfies the set-like protocol used by the Set methods (`size`, `has`, `keys`), and its own set-algebra methods accept any set-like object.</p>
+  <emu-note type="editor">
+    <p>Every method validates its arguments without coercion and checks bounds before it does any work. After those checks, the remaining steps of every algorithm run no user code. Algorithms are written over individual bit indices for clarity. Because nothing in the computation phase is observable from user code, implementations may process many bits at once, for example using machine words, SIMD, population-count, or bit-scan instructions, provided the final result is the same.</p>
+  </emu-note>
+  <emu-note type="editor">
+    <p>This proposal depends on the <a href="https://github.com/tc39/proposal-immutable-arraybuffer">Immutable ArrayBuffer proposal</a> (Stage 2.7) for IsImmutableBuffer. If that proposal does not advance, ThrowIfImmutable and the stub in <emu-xref href="#sec-isimmutablebuffer"></emu-xref> are removed and nothing else changes.</p>
+  </emu-note>
 </emu-clause>
 
-<emu-clause id="sec-is-accepted" type="abstract operation">
-  <h1>
-      IsAccepted (
-        _proposal_: an ECMAScript language value
-      ): a Boolean
-  </h1>
-  <dl class="header">
-    <dt>description</dt>
-    <dd>Tells you if the proposal was accepted</dd>
-  </dl>
-  <emu-alg>
-    1. If _proposal_ is not a String, or is not accepted, return *false*.
-    1. Return *true*.
-  </emu-alg>
+<emu-clause id="sec-bitset-objects">
+  <h1>BitSet Objects</h1>
+
+  <emu-clause id="sec-abstract-operations-for-bitset-objects">
+    <h1>Abstract Operations For BitSet Objects</h1>
+
+    <emu-clause id="sec-bitset-with-buffer-witness-records">
+      <h1>BitSet With Buffer Witness Records</h1>
+      <p>A <dfn variants="BitSet With Buffer Witness Records">BitSet With Buffer Witness Record</dfn> is a Record that holds a BitSet together with a cached byte length of the viewed buffer. It helps ensure there is a single ReadSharedMemory event of the byte length data block when the viewed buffer is a growable SharedArrayBuffer.</p>
+      <p>BitSet With Buffer Witness Records have the fields listed in <emu-xref href="#table-bitset-with-buffer-witness-record-fields"></emu-xref>.</p>
+      <emu-table id="table-bitset-with-buffer-witness-record-fields" caption="BitSet With Buffer Witness Record Fields">
+        <table>
+          <tr>
+            <th>Field Name</th>
+            <th>Value</th>
+            <th>Meaning</th>
+          </tr>
+          <tr>
+            <td>[[Object]]</td>
+            <td>a BitSet</td>
+            <td>The BitSet whose buffer's byte length is loaded.</td>
+          </tr>
+          <tr>
+            <td>[[CachedBufferByteLength]]</td>
+            <td>a non-negative integer or ~detached~</td>
+            <td>The byte length of the object's [[ViewedArrayBuffer]] when the Record was created.</td>
+          </tr>
+        </table>
+      </emu-table>
+    </emu-clause>
+
+    <emu-clause id="sec-makebitsetwithbufferwitnessrecord" type="abstract operation">
+      <h1>
+        MakeBitSetWithBufferWitnessRecord (
+          _obj_: a BitSet,
+          _order_: ~seq-cst~ or ~unordered~,
+        ): a BitSet With Buffer Witness Record
+      </h1>
+      <dl class="header">
+      </dl>
+      <emu-alg>
+        1. Let _buffer_ be _obj_.[[ViewedArrayBuffer]].
+        1. If IsDetachedBuffer(_buffer_) is *true*, then
+          1. Let _byteLength_ be ~detached~.
+        1. Else,
+          1. Let _byteLength_ be ArrayBufferByteLength(_buffer_, _order_).
+        1. Return the BitSet With Buffer Witness Record { [[Object]]: _obj_, [[CachedBufferByteLength]]: _byteLength_ }.
+      </emu-alg>
+    </emu-clause>
+
+    <emu-clause id="sec-isbitsetoutofbounds" type="abstract operation">
+      <h1>
+        IsBitSetOutOfBounds (
+          _bsRecord_: a BitSet With Buffer Witness Record,
+        ): a Boolean
+      </h1>
+      <dl class="header">
+      </dl>
+      <emu-alg>
+        1. Let _bs_ be _bsRecord_.[[Object]].
+        1. Let _bufferByteLength_ be _bsRecord_.[[CachedBufferByteLength]].
+        1. If IsDetachedBuffer(_bs_.[[ViewedArrayBuffer]]) is *true*, then
+          1. Assert: _bufferByteLength_ is ~detached~.
+          1. Return *true*.
+        1. Assert: _bufferByteLength_ is a non-negative integer.
+        1. Let _byteOffsetStart_ be _bs_.[[ByteOffset]].
+        1. If _bs_.[[ByteLength]] is ~auto~, then
+          1. Let _byteOffsetEnd_ be _bufferByteLength_.
+        1. Else,
+          1. Let _byteOffsetEnd_ be _byteOffsetStart_ + _bs_.[[ByteLength]].
+        1. NOTE: A 0-length BitSet whose [[ByteOffset]] is _bufferByteLength_ is not considered out-of-bounds.
+        1. If _byteOffsetStart_ > _bufferByteLength_ or _byteOffsetEnd_ > _bufferByteLength_, return *true*.
+        1. Return *false*.
+      </emu-alg>
+    </emu-clause>
+
+    <emu-clause id="sec-getbitsetbytelength" type="abstract operation">
+      <h1>
+        GetBitSetByteLength (
+          _bsRecord_: a BitSet With Buffer Witness Record,
+        ): a non-negative integer
+      </h1>
+      <dl class="header">
+        <dt>description</dt>
+        <dd>It returns the number of bytes of the buffer that make up the BitSet, clamped so that every bit can be named by a valid bit index.</dd>
+      </dl>
+      <emu-alg>
+        1. Assert: IsBitSetOutOfBounds(_bsRecord_) is *false*.
+        1. Let _bs_ be _bsRecord_.[[Object]].
+        1. If _bs_.[[ByteLength]] is not ~auto~, then
+          1. Let _viewByteLength_ be _bs_.[[ByteLength]].
+        1. Else,
+          1. Assert: IsFixedLengthArrayBuffer(_bs_.[[ViewedArrayBuffer]]) is *false*.
+          1. Let _bufferByteLength_ be _bsRecord_.[[CachedBufferByteLength]].
+          1. Assert: _bufferByteLength_ is not ~detached~.
+          1. Let _viewByteLength_ be _bufferByteLength_ - _bs_.[[ByteOffset]].
+        1. Return min(_viewByteLength_, 2<sup>50</sup> - 1).
+      </emu-alg>
+      <emu-note>
+        <p>The clamp keeps the length in bits (<emu-xref href="#sec-getbitsetlength"></emu-xref>) at or below 2<sup>53</sup> - 8. That is the largest whole number of bytes whose bits are all valid bit indices (<emu-xref href="#sec-isvalidbitindex"></emu-xref>), so capacity stays a whole number of bytes and every bit of a BitSet is addressable. Bytes past the clamp are not part of the BitSet. Clamping a derived length, rather than throwing, follows the precedent of ToLength. Values supplied by the user are still rejected by ValidateIntegerArgument, following the precedent of ToIndex. Out-of-bounds checks (<emu-xref href="#sec-isbitsetoutofbounds"></emu-xref>) use the unclamped view bounds. No current implementation can allocate a buffer this large.</p>
+      </emu-note>
+    </emu-clause>
+
+    <emu-clause id="sec-getbitsetlength" type="abstract operation">
+      <h1>
+        GetBitSetLength (
+          _bsRecord_: a BitSet With Buffer Witness Record,
+        ): a non-negative integer
+      </h1>
+      <dl class="header">
+        <dt>description</dt>
+        <dd>It returns the capacity of the BitSet in bits.</dd>
+      </dl>
+      <emu-alg>
+        1. Return GetBitSetByteLength(_bsRecord_) × 8.
+      </emu-alg>
+      <emu-note>
+        <p>The result is always a multiple of 8 and at most 2<sup>53</sup> - 8, so it is exactly representable as a Number and every bit index below it is valid.</p>
+      </emu-note>
+    </emu-clause>
+
+    <emu-clause id="sec-validatebitset" type="abstract operation">
+      <h1>
+        ValidateBitSet (
+          _O_: an ECMAScript language value,
+          _order_: ~seq-cst~ or ~unordered~,
+        ): either a normal completion containing a BitSet With Buffer Witness Record or a throw completion
+      </h1>
+      <dl class="header">
+        <dt>description</dt>
+        <dd>It checks that _O_ is a BitSet and that it is not out of bounds.</dd>
+      </dl>
+      <emu-alg>
+        1. Perform ? RequireInternalSlot(_O_, [[BitSet]]).
+        1. Assert: _O_ has a [[ViewedArrayBuffer]] internal slot.
+        1. Let _bsRecord_ be MakeBitSetWithBufferWitnessRecord(_O_, _order_).
+        1. If IsBitSetOutOfBounds(_bsRecord_) is *true*, throw a *TypeError* exception.
+        1. Return _bsRecord_.
+      </emu-alg>
+    </emu-clause>
+
+    <emu-clause id="sec-isgrowablebitset" type="abstract operation">
+      <h1>
+        IsGrowableBitSet (
+          _bs_: a BitSet,
+        ): a Boolean
+      </h1>
+      <dl class="header">
+        <dt>description</dt>
+        <dd>It returns *true* if _bs_ tracks the length of a resizable ArrayBuffer or growable SharedArrayBuffer.</dd>
+      </dl>
+      <emu-alg>
+        1. If _bs_.[[ByteLength]] is not ~auto~, return *false*.
+        1. If IsFixedLengthArrayBuffer(_bs_.[[ViewedArrayBuffer]]) is *true*, return *false*.
+        1. Return *true*.
+      </emu-alg>
+    </emu-clause>
+
+    <emu-clause id="sec-throwifimmutable" type="abstract operation">
+      <h1>
+        ThrowIfImmutable (
+          _bs_: a BitSet,
+        ): either a normal completion containing ~unused~ or a throw completion
+      </h1>
+      <dl class="header">
+      </dl>
+      <emu-alg>
+        1. If IsImmutableBuffer(_bs_.[[ViewedArrayBuffer]]) is *true*, throw a *TypeError* exception.
+        1. Return ~unused~.
+      </emu-alg>
+      <emu-note>
+        <p>Every mutating method calls this operation right after the brand check, so it throws even when the operation would change no bits.</p>
+      </emu-note>
+    </emu-clause>
+
+    <emu-clause id="sec-validateintegerargument" type="abstract operation">
+      <h1>
+        ValidateIntegerArgument (
+          _value_: an ECMAScript language value,
+          _default_: a non-negative integer, ~unspecified~, or ~required~,
+        ): either a normal completion containing either a non-negative integer or ~unspecified~, or a throw completion
+      </h1>
+      <dl class="header">
+        <dt>description</dt>
+        <dd>It validates an integer argument without coercion. *undefined* means _default_, if there is one.</dd>
+      </dl>
+      <emu-alg>
+        1. If _value_ is *undefined* and _default_ is not ~required~, return _default_.
+        1. If _value_ is not an integral Number, throw a *TypeError* exception.
+        1. Let _intValue_ be ℝ(_value_).
+        1. If _intValue_ < 0 or _intValue_ > 2<sup>53</sup> - 1, throw a *RangeError* exception.
+        1. Return _intValue_.
+      </emu-alg>
+      <emu-note>
+        <p>This operation never calls user code. *-0*<sub>𝔽</sub> is accepted and treated as 0.</p>
+      </emu-note>
+    </emu-clause>
+
+    <emu-clause id="sec-isvalidbitindex" type="abstract operation">
+      <h1>
+        IsValidBitIndex (
+          _value_: an ECMAScript language value,
+        ): a Boolean
+      </h1>
+      <dl class="header">
+      </dl>
+      <emu-alg>
+        1. If _value_ is not an integral Number, return *false*.
+        1. If ℝ(_value_) < 0 or ℝ(_value_) > 2<sup>53</sup> - 1, return *false*.
+        1. Return *true*.
+      </emu-alg>
+    </emu-clause>
+
+    <emu-clause id="sec-getbit" type="abstract operation">
+      <h1>
+        GetBit (
+          _bs_: a BitSet,
+          _k_: a non-negative integer,
+        ): 0 or 1
+      </h1>
+      <dl class="header">
+        <dt>description</dt>
+        <dd>It reads bit _k_ of _bs_. The caller has already checked that _bs_ is not out of bounds and that _k_ is less than its length.</dd>
+      </dl>
+      <emu-alg>
+        1. Let _buffer_ be _bs_.[[ViewedArrayBuffer]].
+        1. Let _byteIndex_ be _bs_.[[ByteOffset]] + floor(_k_ / 8).
+        1. Let _byte_ be ℝ(GetValueFromBuffer(_buffer_, _byteIndex_, ~uint8~, *true*, ~unordered~)).
+        1. Return floor(_byte_ / 2<sup>_k_ modulo 8</sup>) modulo 2.
+      </emu-alg>
+    </emu-clause>
+
+    <emu-clause id="sec-setbit" type="abstract operation">
+      <h1>
+        SetBit (
+          _bs_: a BitSet,
+          _k_: a non-negative integer,
+          _b_: 0 or 1,
+        ): ~unused~
+      </h1>
+      <dl class="header">
+        <dt>description</dt>
+        <dd>It writes _b_ to bit _k_ of _bs_ and leaves every other bit of the containing byte unchanged. The caller has already checked that _bs_ is not out of bounds and that _k_ is less than its length.</dd>
+      </dl>
+      <emu-alg>
+        1. Let _buffer_ be _bs_.[[ViewedArrayBuffer]].
+        1. Assert: IsImmutableBuffer(_buffer_) is *false*.
+        1. Let _byteIndex_ be _bs_.[[ByteOffset]] + floor(_k_ / 8).
+        1. Let _mask_ be 2<sup>_k_ modulo 8</sup>.
+        1. Let _byte_ be ℝ(GetValueFromBuffer(_buffer_, _byteIndex_, ~uint8~, *true*, ~unordered~)).
+        1. Let _oldBit_ be floor(_byte_ / _mask_) modulo 2.
+        1. Let _newByte_ be _byte_ + (_b_ - _oldBit_) × _mask_.
+        1. Perform SetValueInBuffer(_buffer_, _byteIndex_, ~uint8~, 𝔽(_newByte_), *true*, ~unordered~).
+        1. Return ~unused~.
+      </emu-alg>
+      <emu-note type="editor">
+        <p>SetBit is a non-atomic read-modify-write of one byte. When _buffer_ is a SharedArrayBuffer, the read and the write are ~unordered~ events, as in TypedArray bulk operations. Operations that write a range of bits whose ends are not byte-aligned read and write back the partial edge bytes. The bits outside the range are written back with the values that were read. If another agent writes those bits concurrently, its write can be lost. This is observable, as it is for any other unsynchronized access to shared memory. Implementations may combine the reads and writes for neighbouring bits into wider accesses.</p>
+      </emu-note>
+    </emu-clause>
+
+    <emu-clause id="sec-getbitsetmembers" type="abstract operation">
+      <h1>
+        GetBitSetMembers (
+          _bsRecord_: a BitSet With Buffer Witness Record,
+        ): a List of non-negative integers
+      </h1>
+      <dl class="header">
+        <dt>description</dt>
+        <dd>It returns a snapshot of the indices of the set bits of the BitSet, in ascending order.</dd>
+      </dl>
+      <emu-alg>
+        1. Let _bs_ be _bsRecord_.[[Object]].
+        1. Let _length_ be GetBitSetLength(_bsRecord_).
+        1. Let _members_ be a new empty List.
+        1. For each integer _k_ such that 0 ≤ _k_ < _length_, in ascending order, do
+          1. If GetBit(_bs_, _k_) is 1, append _k_ to _members_.
+        1. Return _members_.
+      </emu-alg>
+    </emu-clause>
+
+    <emu-clause id="sec-findnextbit" type="abstract operation">
+      <h1>
+        FindNextBit (
+          _bs_: a BitSet,
+          _from_: a non-negative integer,
+          _end_: a non-negative integer,
+          _b_: 0 or 1,
+        ): an integer
+      </h1>
+      <dl class="header">
+        <dt>description</dt>
+        <dd>It returns the smallest index _k_ with _from_ ≤ _k_ &lt; _end_ whose bit is _b_, or -1 if there is none.</dd>
+      </dl>
+      <emu-alg>
+        1. For each integer _k_ such that _from_ ≤ _k_ < _end_, in ascending order, do
+          1. If GetBit(_bs_, _k_) is _b_, return _k_.
+        1. Return -1.
+      </emu-alg>
+    </emu-clause>
+
+    <emu-clause id="sec-findpreviousbit" type="abstract operation">
+      <h1>
+        FindPreviousBit (
+          _bs_: a BitSet,
+          _from_: an integer,
+          _b_: 0 or 1,
+        ): an integer
+      </h1>
+      <dl class="header">
+        <dt>description</dt>
+        <dd>It returns the largest index _k_ with 0 ≤ _k_ ≤ _from_ whose bit is _b_, or -1 if there is none.</dd>
+      </dl>
+      <emu-alg>
+        1. For each integer _k_ such that 0 ≤ _k_ ≤ _from_, in descending order, do
+          1. If GetBit(_bs_, _k_) is _b_, return _k_.
+        1. Return -1.
+      </emu-alg>
+    </emu-clause>
+
+    <emu-clause id="sec-countbits" type="abstract operation">
+      <h1>
+        CountBits (
+          _bs_: a BitSet,
+          _start_: a non-negative integer,
+          _end_: a non-negative integer,
+        ): a non-negative integer
+      </h1>
+      <dl class="header">
+        <dt>description</dt>
+        <dd>It returns the number of set bits at indices _k_ with _start_ ≤ _k_ &lt; _end_.</dd>
+      </dl>
+      <emu-alg>
+        1. Let _count_ be 0.
+        1. For each integer _k_ such that _start_ ≤ _k_ < _end_, in ascending order, do
+          1. Set _count_ to _count_ + GetBit(_bs_, _k_).
+        1. Return _count_.
+      </emu-alg>
+    </emu-clause>
+
+    <emu-clause id="sec-bytelengthformembers" type="abstract operation">
+      <h1>
+        ByteLengthForMembers (
+          _members_: a List of non-negative integers,
+        ): a non-negative integer
+      </h1>
+      <dl class="header">
+        <dt>description</dt>
+        <dd>It returns the smallest byte length whose bit capacity holds every element of _members_.</dd>
+      </dl>
+      <emu-alg>
+        1. If _members_ is empty, return 0.
+        1. Let _max_ be the largest element of _members_.
+        1. Return floor(_max_ / 8) + 1.
+      </emu-alg>
+    </emu-clause>
+
+    <emu-clause id="sec-growbitsetbuffer" type="abstract operation">
+      <h1>
+        GrowBitSetBuffer (
+          _buffer_: an ArrayBuffer or a SharedArrayBuffer,
+          _newByteLength_: a non-negative integer,
+        ): either a normal completion containing ~unused~ or a throw completion
+      </h1>
+      <dl class="header">
+        <dt>description</dt>
+        <dd>It grows _buffer_ to at least _newByteLength_ bytes without calling user code. It follows the steps of ArrayBuffer.prototype.resize and SharedArrayBuffer.prototype.grow.</dd>
+      </dl>
+      <emu-alg>
+        1. Assert: IsFixedLengthArrayBuffer(_buffer_) is *false*.
+        1. Assert: _newByteLength_ ≤ _buffer_.[[ArrayBufferMaxByteLength]].
+        1. If IsSharedArrayBuffer(_buffer_) is *false*, then
+          1. Assert: IsDetachedBuffer(_buffer_) is *false*.
+          1. Assert: _newByteLength_ > _buffer_.[[ArrayBufferByteLength]].
+          1. Let _hostHandled_ be ? HostResizeArrayBuffer(_buffer_, _newByteLength_).
+          1. If _hostHandled_ is ~handled~, return ~unused~.
+          1. Let _oldBlock_ be _buffer_.[[ArrayBufferData]].
+          1. Let _newBlock_ be ? CreateByteDataBlock(_newByteLength_).
+          1. Let _copyLength_ be _buffer_.[[ArrayBufferByteLength]].
+          1. Perform CopyDataBlockBytes(_newBlock_, 0, _oldBlock_, 0, _copyLength_).
+          1. NOTE: Neither creation of the new Data Block nor copying from the old Data Block are observable. Implementations may grow the buffer in place. The new bytes are zero.
+          1. Set _buffer_.[[ArrayBufferData]] to _newBlock_.
+          1. Set _buffer_.[[ArrayBufferByteLength]] to _newByteLength_.
+          1. Return ~unused~.
+        1. Let _agentRecord_ be the Agent Record of the surrounding agent.
+        1. Let _isLittleEndian_ be _agentRecord_.[[LittleEndian]].
+        1. Let _byteLengthBlock_ be _buffer_.[[ArrayBufferByteLengthData]].
+        1. Let _currentByteLengthRawBytes_ be GetRawBytesFromSharedBlock(_byteLengthBlock_, 0, ~biguint64~, *true*, ~seq-cst~).
+        1. Let _newByteLengthRawBytes_ be NumericToRawBytes(~biguint64~, ℤ(_newByteLength_), _isLittleEndian_).
+        1. Repeat,
+          1. NOTE: This is a compare-and-exchange loop, as in SharedArrayBuffer.prototype.grow. Unlike that method, it treats a buffer that another agent has already grown to at least _newByteLength_ as success.
+          1. Let _currentByteLength_ be ℝ(RawBytesToNumeric(~biguint64~, _currentByteLengthRawBytes_, _isLittleEndian_)).
+          1. If _newByteLength_ ≤ _currentByteLength_, return ~unused~.
+          1. Let _hostHandled_ be ? HostGrowSharedArrayBuffer(_buffer_, _newByteLength_).
+          1. If _hostHandled_ is ~handled~, return ~unused~.
+          1. Let _byteLengthDelta_ be _newByteLength_ - _currentByteLength_.
+          1. If it is impossible to create a new Shared Data Block value consisting of _byteLengthDelta_ bytes, throw a *RangeError* exception.
+          1. Let _readByteLengthRawBytes_ be AtomicCompareExchangeInSharedBlock(_byteLengthBlock_, 0, 8, _currentByteLengthRawBytes_, _newByteLengthRawBytes_).
+          1. If ByteListEqual(_readByteLengthRawBytes_, _currentByteLengthRawBytes_) is *true*, return ~unused~.
+          1. Set _currentByteLengthRawBytes_ to _readByteLengthRawBytes_.
+      </emu-alg>
+    </emu-clause>
+
+    <emu-clause id="sec-ensurecapacity" type="abstract operation">
+      <h1>
+        EnsureCapacity (
+          _bsRecord_: a BitSet With Buffer Witness Record,
+          _bitIndex_: a non-negative integer,
+        ): either a normal completion containing a BitSet With Buffer Witness Record or a throw completion
+      </h1>
+      <dl class="header">
+        <dt>description</dt>
+        <dd>It makes sure that the BitSet can hold _bitIndex_, growing a growable BitSet's buffer by the smallest number of bytes needed. It returns a witness record that reflects the new length. If it throws, the buffer is unchanged.</dd>
+      </dl>
+      <emu-alg>
+        1. Assert: IsBitSetOutOfBounds(_bsRecord_) is *false*.
+        1. Let _bs_ be _bsRecord_.[[Object]].
+        1. If _bitIndex_ < GetBitSetLength(_bsRecord_), return _bsRecord_.
+        1. If IsGrowableBitSet(_bs_) is *false*, throw a *RangeError* exception.
+        1. Let _buffer_ be _bs_.[[ViewedArrayBuffer]].
+        1. Let _newByteLength_ be _bs_.[[ByteOffset]] + floor(_bitIndex_ / 8) + 1.
+        1. If _newByteLength_ > _buffer_.[[ArrayBufferMaxByteLength]], throw a *RangeError* exception.
+        1. Perform ? GrowBitSetBuffer(_buffer_, _newByteLength_).
+        1. Return MakeBitSetWithBufferWitnessRecord(_bs_, ~seq-cst~).
+      </emu-alg>
+      <emu-note>
+        <p>No user code runs between a BitSet method's bounds check and its call to this operation, so the same agent cannot resize the buffer in between. Another agent can only grow a growable SharedArrayBuffer, never shrink it, so concurrent growth cannot invalidate an operation in progress.</p>
+      </emu-note>
+    </emu-clause>
+
+    <emu-clause id="sec-allocatebitset" type="abstract operation">
+      <h1>
+        AllocateBitSet (
+          _newTarget_: a constructor,
+          _length_: a non-negative integer,
+          _maxLength_: a non-negative integer or ~unspecified~,
+        ): either a normal completion containing a BitSet or a throw completion
+      </h1>
+      <dl class="header">
+        <dt>description</dt>
+        <dd>It creates a BitSet that owns a new zero-filled ArrayBuffer. If _maxLength_ is not ~unspecified~, the buffer is resizable and the BitSet is growable.</dd>
+      </dl>
+      <emu-alg>
+        1. Let _byteLength_ be floor((_length_ + 7) / 8).
+        1. If _maxLength_ is ~unspecified~, then
+          1. Let _maxByteLength_ be ~empty~.
+        1. Else,
+          1. Assert: _maxLength_ ≥ _length_.
+          1. Let _maxByteLength_ be floor((_maxLength_ + 7) / 8).
+        1. Let _obj_ be ? OrdinaryCreateFromConstructor(_newTarget_, *"%BitSet.prototype%"*, « [[BitSet]], [[ViewedArrayBuffer]], [[ByteLength]], [[ByteOffset]] »).
+        1. Let _buffer_ be ? AllocateArrayBuffer(%ArrayBuffer%, _byteLength_, _maxByteLength_).
+        1. Set _obj_.[[ViewedArrayBuffer]] to _buffer_.
+        1. Set _obj_.[[ByteOffset]] to 0.
+        1. If _maxByteLength_ is ~empty~, set _obj_.[[ByteLength]] to _byteLength_.
+        1. Else, set _obj_.[[ByteLength]] to ~auto~.
+        1. Return _obj_.
+      </emu-alg>
+    </emu-clause>
+
+    <emu-clause id="sec-allocatebitsetresult" type="abstract operation">
+      <h1>
+        AllocateBitSetResult (
+          _bs_: a BitSet,
+          _byteLength_: a non-negative integer,
+        ): either a normal completion containing a BitSet or a throw completion
+      </h1>
+      <dl class="header">
+        <dt>description</dt>
+        <dd>It creates the zero-filled result of a copying operation on _bs_. The result is always a plain %BitSet% over a new, non-shared, mutable ArrayBuffer. It is growable if and only if _bs_ is growable.</dd>
+      </dl>
+      <emu-alg>
+        1. If IsGrowableBitSet(_bs_) is *true*, then
+          1. Let _maxByteLength_ be max(_byteLength_, _bs_.[[ViewedArrayBuffer]].[[ArrayBufferMaxByteLength]] - _bs_.[[ByteOffset]]).
+        1. Else,
+          1. Let _maxByteLength_ be ~empty~.
+        1. Let _buffer_ be ? AllocateArrayBuffer(%ArrayBuffer%, _byteLength_, _maxByteLength_).
+        1. Let _result_ be OrdinaryObjectCreate(%BitSet.prototype%, « [[BitSet]], [[ViewedArrayBuffer]], [[ByteLength]], [[ByteOffset]] »).
+        1. Set _result_.[[ViewedArrayBuffer]] to _buffer_.
+        1. Set _result_.[[ByteOffset]] to 0.
+        1. If _maxByteLength_ is ~empty~, set _result_.[[ByteLength]] to _byteLength_.
+        1. Else, set _result_.[[ByteLength]] to ~auto~.
+        1. Return _result_.
+      </emu-alg>
+      <emu-note>
+        <p>Allocation can throw a *RangeError* when memory is exhausted, but it runs no user code. %BitSet.prototype% and %ArrayBuffer.prototype% are used directly; there is no %Symbol.species% lookup.</p>
+      </emu-note>
+    </emu-clause>
+
+    <emu-clause id="sec-bitsetbitwiseinplace" type="abstract operation">
+      <h1>
+        BitSetBitwiseInPlace (
+          _bs_: a BitSet,
+          _other_: an ECMAScript language value,
+          _op_: ~and~, ~or~, ~xor~, or ~and-not~,
+        ): either a normal completion containing a BitSet or a throw completion
+      </h1>
+      <dl class="header">
+        <dt>description</dt>
+        <dd>It combines the bits of _other_ into _bs_ in place. The caller has already done the brand check and the immutability check on _bs_.</dd>
+      </dl>
+      <emu-alg>
+        1. Perform ? RequireInternalSlot(_other_, [[BitSet]]).
+        1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+        1. Let _otherRecord_ be ? ValidateBitSet(_other_, ~seq-cst~).
+        1. NOTE: The remaining steps call no user code.
+        1. Let _otherMembers_ be GetBitSetMembers(_otherRecord_).
+        1. NOTE: _other_ is snapshotted before _bs_ is written, so the result is the same even if _other_ is _bs_ or views overlapping bytes of the same buffer.
+        1. If _op_ is either ~or~ or ~xor~, and _otherMembers_ is not empty, then
+          1. Let _h_ be the last element of _otherMembers_.
+          1. Set _bsRecord_ to ? EnsureCapacity(_bsRecord_, _h_).
+          1. NOTE: If EnsureCapacity throws, no bit of _bs_ has been written.
+        1. Let _thisLength_ be GetBitSetLength(_bsRecord_).
+        1. For each integer _k_ such that 0 ≤ _k_ < _thisLength_, in ascending order, do
+          1. Let _a_ be GetBit(_bs_, _k_).
+          1. If _otherMembers_ contains _k_, let _b_ be 1; else let _b_ be 0.
+          1. If _op_ is ~and~, let _r_ be min(_a_, _b_).
+          1. Else if _op_ is ~or~, let _r_ be max(_a_, _b_).
+          1. Else if _op_ is ~xor~, let _r_ be (_a_ + _b_) modulo 2.
+          1. Else, let _r_ be _a_ × (1 - _b_).
+          1. Perform SetBit(_bs_, _k_, _r_).
+        1. Return _bs_.
+      </emu-alg>
+      <emu-note type="editor">
+        <p>Only the result is specified. Implementations can avoid an actual copy of _other_ when the operands do not overlap, or when they overlap in a way that a forward or backward word loop handles correctly. Missing bits of the shorter operand count as 0 (zero-extension).</p>
+      </emu-note>
+    </emu-clause>
+
+    <emu-clause id="sec-isimmutablebuffer" type="abstract operation">
+      <h1>
+        IsImmutableBuffer (
+          _arrayBuffer_: an ArrayBuffer or a SharedArrayBuffer,
+        ): a Boolean
+      </h1>
+      <dl class="header">
+      </dl>
+      <emu-note type="editor">
+        <p>This operation is defined by the <a href="https://github.com/tc39/proposal-immutable-arraybuffer">Immutable ArrayBuffer proposal</a> and is copied here only so that this document builds on its own. The definition in that proposal is authoritative.</p>
+      </emu-note>
+      <emu-alg>
+        1. If _arrayBuffer_ has an [[ArrayBufferIsImmutable]] internal slot, return *true*.
+        1. Return *false*.
+      </emu-alg>
+    </emu-clause>
+  </emu-clause>
+
+  <emu-clause id="sec-bitset-constructor">
+    <h1>The BitSet Constructor</h1>
+    <p>The BitSet constructor:</p>
+    <ul>
+      <li>is <dfn>%BitSet%</dfn>.</li>
+      <li>is the initial value of the *"BitSet"* property of the global object.</li>
+      <li>creates and initializes a new BitSet when called as a constructor.</li>
+      <li>is not intended to be called as a function and will throw an exception when called in that manner.</li>
+      <li>may be used as the value of an `extends` clause of a class definition. Subclass constructors that intend to inherit the specified BitSet behaviour must include a `super` call to the BitSet constructor to create and initialize subclass instances with the internal state necessary to support the `BitSet.prototype` built-in methods.</li>
+    </ul>
+
+    <emu-clause id="sec-bitset">
+      <h1>BitSet ( [ _lengthOrBuffer_ [ , _optionsOrByteOffset_ [ , _byteLength_ ] ] ] )</h1>
+      <p>This function performs the following steps when called:</p>
+      <emu-alg>
+        1. If NewTarget is *undefined*, throw a *TypeError* exception.
+        1. If _lengthOrBuffer_ is an Object and _lengthOrBuffer_ has an [[ArrayBufferData]] internal slot, then
+          1. Let _buffer_ be _lengthOrBuffer_.
+          1. Let _offset_ be ? ValidateIntegerArgument(_optionsOrByteOffset_, 0).
+          1. Let _requestedByteLength_ be ? ValidateIntegerArgument(_byteLength_, ~unspecified~).
+          1. If IsDetachedBuffer(_buffer_) is *true*, throw a *TypeError* exception.
+          1. Let _bufferByteLength_ be ArrayBufferByteLength(_buffer_, ~seq-cst~).
+          1. If _offset_ > _bufferByteLength_, throw a *RangeError* exception.
+          1. If _requestedByteLength_ is ~unspecified~, then
+            1. If IsFixedLengthArrayBuffer(_buffer_) is *true*, then
+              1. Let _viewByteLength_ be _bufferByteLength_ - _offset_.
+            1. Else,
+              1. Let _viewByteLength_ be ~auto~.
+          1. Else,
+            1. Let _viewByteLength_ be _requestedByteLength_.
+            1. If _offset_ + _viewByteLength_ > _bufferByteLength_, throw a *RangeError* exception.
+          1. Let _obj_ be ? OrdinaryCreateFromConstructor(NewTarget, *"%BitSet.prototype%"*, « [[BitSet]], [[ViewedArrayBuffer]], [[ByteLength]], [[ByteOffset]] »).
+          1. NOTE: Getting the *"prototype"* property of NewTarget may run user code that detaches or resizes _buffer_, so the checks are repeated.
+          1. If IsDetachedBuffer(_buffer_) is *true*, throw a *TypeError* exception.
+          1. Set _bufferByteLength_ to ArrayBufferByteLength(_buffer_, ~seq-cst~).
+          1. If _offset_ > _bufferByteLength_, throw a *RangeError* exception.
+          1. If _requestedByteLength_ is not ~unspecified~, then
+            1. If _offset_ + _viewByteLength_ > _bufferByteLength_, throw a *RangeError* exception.
+          1. Set _obj_.[[ViewedArrayBuffer]] to _buffer_.
+          1. Set _obj_.[[ByteLength]] to _viewByteLength_.
+          1. Set _obj_.[[ByteOffset]] to _offset_.
+          1. Return _obj_.
+        1. Let _length_ be ? ValidateIntegerArgument(_lengthOrBuffer_, 0).
+        1. Let _options_ be _optionsOrByteOffset_.
+        1. If _options_ is *undefined*, then
+          1. Let _maxLength_ be ~unspecified~.
+        1. Else,
+          1. If _options_ is not an Object, throw a *TypeError* exception.
+          1. Let _maxLength_ be ? ValidateIntegerArgument(? Get(_options_, *"maxLength"*), ~unspecified~).
+          1. If _maxLength_ is not ~unspecified~ and _maxLength_ < _length_, throw a *RangeError* exception.
+        1. Return ? AllocateBitSet(NewTarget, _length_, _maxLength_).
+      </emu-alg>
+      <emu-note>
+        <p>The view form has no alignment requirement on the byte offset. Capacity is always a whole number of bytes: `new BitSet(10).length` is 16.</p>
+      </emu-note>
+    </emu-clause>
+  </emu-clause>
+
+  <emu-clause id="sec-properties-of-the-bitset-constructor">
+    <h1>Properties of the BitSet Constructor</h1>
+    <p>The BitSet constructor:</p>
+    <ul>
+      <li>has a [[Prototype]] internal slot whose value is %Function.prototype%.</li>
+      <li>has the following properties:</li>
+    </ul>
+
+    <emu-clause id="sec-bitset.from">
+      <h1>BitSet.from ( _items_ [ , _options_ ] )</h1>
+      <p>This function performs the following steps when called:</p>
+      <emu-alg>
+        1. NOTE: The *this* value is ignored. The result is always a %BitSet%.
+        1. If _options_ is *undefined*, then
+          1. Let _requestedLength_ be ~unspecified~.
+          1. Let _maxLength_ be ~unspecified~.
+        1. Else,
+          1. If _options_ is not an Object, throw a *TypeError* exception.
+          1. Let _requestedLength_ be ? ValidateIntegerArgument(? Get(_options_, *"length"*), ~unspecified~).
+          1. Let _maxLength_ be ? ValidateIntegerArgument(? Get(_options_, *"maxLength"*), ~unspecified~).
+          1. If _requestedLength_ is not ~unspecified~ and _maxLength_ is not ~unspecified~ and _maxLength_ < _requestedLength_, throw a *RangeError* exception.
+        1. Let _iteratorRecord_ be ? GetIterator(_items_, ~sync~).
+        1. Let _indices_ be a new empty List.
+        1. Let _next_ be ~not-started~.
+        1. Repeat, while _next_ is not ~done~,
+          1. Set _next_ to ? IteratorStepValue(_iteratorRecord_).
+          1. If _next_ is not ~done~, then
+            1. Let _index_ be Completion(ValidateIntegerArgument(_next_, ~required~)).
+            1. IfAbruptCloseIterator(_index_, _iteratorRecord_).
+            1. Append _index_ to _indices_.
+        1. If _indices_ is empty, let _maxIndex_ be -1; else let _maxIndex_ be the largest element of _indices_.
+        1. If _requestedLength_ is ~unspecified~, then
+          1. Let _length_ be _maxIndex_ + 1.
+          1. If _maxLength_ is not ~unspecified~ and _maxLength_ < _length_, throw a *RangeError* exception.
+        1. Else,
+          1. Let _length_ be _requestedLength_.
+        1. Let _bs_ be ? AllocateBitSet(%BitSet%, _length_, _maxLength_).
+        1. Let _bsRecord_ be MakeBitSetWithBufferWitnessRecord(_bs_, ~seq-cst~).
+        1. If _maxIndex_ ≥ 0, set _bsRecord_ to ? EnsureCapacity(_bsRecord_, _maxIndex_).
+        1. For each element _k_ of _indices_, do
+          1. Perform SetBit(_bs_, _k_, 1).
+        1. Return _bs_.
+      </emu-alg>
+      <emu-note>
+        <p>If an explicit _length_ is too small for some index, the call throws a *RangeError* unless _maxLength_ is also given and is large enough. In that case the result grows just enough to hold the largest index, as EnsureCapacity does.</p>
+      </emu-note>
+    </emu-clause>
+
+    <emu-clause id="sec-bitset.prototype">
+      <h1>BitSet.prototype</h1>
+      <p>The initial value of `BitSet.prototype` is the BitSet prototype object.</p>
+      <p>This property has the attributes { [[Writable]]: *false*, [[Enumerable]]: *false*, [[Configurable]]: *false* }.</p>
+    </emu-clause>
+  </emu-clause>
+
+  <emu-clause id="sec-properties-of-the-bitset-prototype-object">
+    <h1>Properties of the BitSet Prototype Object</h1>
+    <p>The <dfn>BitSet prototype object</dfn>:</p>
+    <ul>
+      <li>is <dfn>%BitSet.prototype%</dfn>.</li>
+      <li>has a [[Prototype]] internal slot whose value is %Object.prototype%.</li>
+      <li>is an ordinary object.</li>
+      <li>does not have a [[BitSet]], [[ViewedArrayBuffer]], [[ByteLength]], or [[ByteOffset]] internal slot.</li>
+    </ul>
+    <p>Unless stated otherwise, the methods below follow this order of checks: (1) the brand check on the *this* value; (2) for methods that mutate, ThrowIfImmutable; (3) argument validation, which never coerces; (4) the out-of-bounds check on the *this* value, and on _other_ when it is a BitSet; (5) the computation, which runs no user code unless it uses the generic set-like protocol.</p>
+
+    <emu-clause id="sec-bitset-prototype-accessors">
+      <h1>Accessors</h1>
+
+      <emu-clause id="sec-get-bitset.prototype.buffer">
+        <h1>get BitSet.prototype.buffer</h1>
+        <p>`BitSet.prototype.buffer` is an accessor property whose set accessor function is *undefined*. Its get accessor function performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. Assert: _bs_ has a [[ViewedArrayBuffer]] internal slot.
+          1. Return _bs_.[[ViewedArrayBuffer]].
+        </emu-alg>
+      </emu-clause>
+
+      <emu-clause id="sec-get-bitset.prototype.bytelength">
+        <h1>get BitSet.prototype.byteLength</h1>
+        <p>`BitSet.prototype.byteLength` is an accessor property whose set accessor function is *undefined*. Its get accessor function performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. Let _bsRecord_ be MakeBitSetWithBufferWitnessRecord(_bs_, ~seq-cst~).
+          1. If IsBitSetOutOfBounds(_bsRecord_) is *true*, return *+0*<sub>𝔽</sub>.
+          1. Return 𝔽(GetBitSetByteLength(_bsRecord_)).
+        </emu-alg>
+      </emu-clause>
+
+      <emu-clause id="sec-get-bitset.prototype.byteoffset">
+        <h1>get BitSet.prototype.byteOffset</h1>
+        <p>`BitSet.prototype.byteOffset` is an accessor property whose set accessor function is *undefined*. Its get accessor function performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. Let _bsRecord_ be MakeBitSetWithBufferWitnessRecord(_bs_, ~seq-cst~).
+          1. If IsBitSetOutOfBounds(_bsRecord_) is *true*, return *+0*<sub>𝔽</sub>.
+          1. Return 𝔽(_bs_.[[ByteOffset]]).
+        </emu-alg>
+      </emu-clause>
+
+      <emu-clause id="sec-get-bitset.prototype.length">
+        <h1>get BitSet.prototype.length</h1>
+        <p>`BitSet.prototype.length` is an accessor property whose set accessor function is *undefined*. Its get accessor function performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. Let _bsRecord_ be MakeBitSetWithBufferWitnessRecord(_bs_, ~seq-cst~).
+          1. If IsBitSetOutOfBounds(_bsRecord_) is *true*, return *+0*<sub>𝔽</sub>.
+          1. Return 𝔽(GetBitSetLength(_bsRecord_)).
+        </emu-alg>
+      </emu-clause>
+
+      <emu-clause id="sec-get-bitset.prototype.size">
+        <h1>get BitSet.prototype.size</h1>
+        <p>`BitSet.prototype.size` is an accessor property whose set accessor function is *undefined*. Its get accessor function performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+          1. Return 𝔽(CountBits(_bs_, 0, GetBitSetLength(_bsRecord_))).
+        </emu-alg>
+        <emu-note>
+          <p>Unlike `length`, this accessor throws a *TypeError* when the BitSet is out of bounds, because GetSetRecord reads `size` and a silent 0 would give wrong results from the Set methods.</p>
+        </emu-note>
+      </emu-clause>
+    </emu-clause>
+
+    <emu-clause id="sec-bitset-prototype-element-methods">
+      <h1>Element Methods</h1>
+
+      <emu-clause id="sec-bitset.prototype.add">
+        <h1>BitSet.prototype.add ( _value_ )</h1>
+        <p>This method performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. Perform ? ThrowIfImmutable(_bs_).
+          1. Let _index_ be ? ValidateIntegerArgument(_value_, ~required~).
+          1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+          1. Set _bsRecord_ to ? EnsureCapacity(_bsRecord_, _index_).
+          1. Perform SetBit(_bs_, _index_, 1).
+          1. Return _bs_.
+        </emu-alg>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype.clear">
+        <h1>BitSet.prototype.clear ( )</h1>
+        <p>This method performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. Perform ? ThrowIfImmutable(_bs_).
+          1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+          1. Let _length_ be GetBitSetLength(_bsRecord_).
+          1. For each integer _k_ such that 0 ≤ _k_ < _length_, in ascending order, do
+            1. Perform SetBit(_bs_, _k_, 0).
+          1. Return *undefined*.
+        </emu-alg>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype.delete">
+        <h1>BitSet.prototype.delete ( _value_ )</h1>
+        <p>This method performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. Perform ? ThrowIfImmutable(_bs_).
+          1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+          1. If IsValidBitIndex(_value_) is *false*, return *false*.
+          1. Let _index_ be ℝ(_value_).
+          1. If _index_ ≥ GetBitSetLength(_bsRecord_), return *false*.
+          1. If GetBit(_bs_, _index_) is 0, return *false*.
+          1. Perform SetBit(_bs_, _index_, 0).
+          1. Return *true*.
+        </emu-alg>
+        <emu-note>
+          <p>_value_ is not validated, because the Set methods call `has` and `delete` on set-like objects with arbitrary values. Values that are not valid bit indices are never members.</p>
+        </emu-note>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype.has">
+        <h1>BitSet.prototype.has ( _value_ )</h1>
+        <p>This method performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+          1. If IsValidBitIndex(_value_) is *false*, return *false*.
+          1. Let _index_ be ℝ(_value_).
+          1. If _index_ ≥ GetBitSetLength(_bsRecord_), return *false*.
+          1. If GetBit(_bs_, _index_) is 1, return *true*.
+          1. Return *false*.
+        </emu-alg>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype.toggle">
+        <h1>BitSet.prototype.toggle ( _value_ )</h1>
+        <p>This method performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. Perform ? ThrowIfImmutable(_bs_).
+          1. Let _index_ be ? ValidateIntegerArgument(_value_, ~required~).
+          1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+          1. Set _bsRecord_ to ? EnsureCapacity(_bsRecord_, _index_).
+          1. Let _newBit_ be 1 - GetBit(_bs_, _index_).
+          1. Perform SetBit(_bs_, _index_, _newBit_).
+          1. If _newBit_ is 1, return *true*.
+          1. Return *false*.
+        </emu-alg>
+      </emu-clause>
+    </emu-clause>
+
+    <emu-clause id="sec-bitset-prototype-range-methods">
+      <h1>Range Methods</h1>
+      <p>In each range method, _start_ is inclusive and _end_ is exclusive. After validation both are clamped to the interval from 0 to the BitSet's length, inclusive. If _start_ ≥ _end_, the range is empty. Range methods never grow the BitSet.</p>
+
+      <emu-clause id="sec-bitset.prototype.clearrange">
+        <h1>BitSet.prototype.clearRange ( [ _start_ [ , _end_ ] ] )</h1>
+        <p>This method performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. Perform ? ThrowIfImmutable(_bs_).
+          1. Let _first_ be ? ValidateIntegerArgument(_start_, 0).
+          1. Let _final_ be ? ValidateIntegerArgument(_end_, ~unspecified~).
+          1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+          1. Let _length_ be GetBitSetLength(_bsRecord_).
+          1. If _final_ is ~unspecified~, set _final_ to _length_.
+          1. Set _first_ to min(_first_, _length_).
+          1. Set _final_ to min(_final_, _length_).
+          1. For each integer _k_ such that _first_ ≤ _k_ < _final_, in ascending order, do
+            1. Perform SetBit(_bs_, _k_, 0).
+          1. Return _bs_.
+        </emu-alg>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype.count">
+        <h1>BitSet.prototype.count ( [ _start_ [ , _end_ ] ] )</h1>
+        <p>This method performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. Let _first_ be ? ValidateIntegerArgument(_start_, 0).
+          1. Let _final_ be ? ValidateIntegerArgument(_end_, ~unspecified~).
+          1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+          1. Let _length_ be GetBitSetLength(_bsRecord_).
+          1. If _final_ is ~unspecified~, set _final_ to _length_.
+          1. Set _first_ to min(_first_, _length_).
+          1. Set _final_ to min(_final_, _length_).
+          1. Return 𝔽(CountBits(_bs_, _first_, _final_)).
+        </emu-alg>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype.fill">
+        <h1>BitSet.prototype.fill ( [ _start_ [ , _end_ ] ] )</h1>
+        <p>This method performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. Perform ? ThrowIfImmutable(_bs_).
+          1. Let _first_ be ? ValidateIntegerArgument(_start_, 0).
+          1. Let _final_ be ? ValidateIntegerArgument(_end_, ~unspecified~).
+          1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+          1. Let _length_ be GetBitSetLength(_bsRecord_).
+          1. If _final_ is ~unspecified~, set _final_ to _length_.
+          1. Set _first_ to min(_first_, _length_).
+          1. Set _final_ to min(_final_, _length_).
+          1. For each integer _k_ such that _first_ ≤ _k_ < _final_, in ascending order, do
+            1. Perform SetBit(_bs_, _k_, 1).
+          1. Return _bs_.
+        </emu-alg>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype.togglerange">
+        <h1>BitSet.prototype.toggleRange ( [ _start_ [ , _end_ ] ] )</h1>
+        <p>This method performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. Perform ? ThrowIfImmutable(_bs_).
+          1. Let _first_ be ? ValidateIntegerArgument(_start_, 0).
+          1. Let _final_ be ? ValidateIntegerArgument(_end_, ~unspecified~).
+          1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+          1. Let _length_ be GetBitSetLength(_bsRecord_).
+          1. If _final_ is ~unspecified~, set _final_ to _length_.
+          1. Set _first_ to min(_first_, _length_).
+          1. Set _final_ to min(_final_, _length_).
+          1. For each integer _k_ such that _first_ ≤ _k_ < _final_, in ascending order, do
+            1. Perform SetBit(_bs_, _k_, 1 - GetBit(_bs_, _k_)).
+          1. Return _bs_.
+        </emu-alg>
+      </emu-clause>
+    </emu-clause>
+
+    <emu-clause id="sec-bitset-prototype-scanning-methods">
+      <h1>Scanning Methods</h1>
+
+      <emu-clause id="sec-bitset.prototype.first">
+        <h1>BitSet.prototype.first ( )</h1>
+        <p>This method performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+          1. Return 𝔽(FindNextBit(_bs_, 0, GetBitSetLength(_bsRecord_), 1)).
+        </emu-alg>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype.last">
+        <h1>BitSet.prototype.last ( )</h1>
+        <p>This method performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+          1. Return 𝔽(FindPreviousBit(_bs_, GetBitSetLength(_bsRecord_) - 1, 1)).
+        </emu-alg>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype.nextclearbit">
+        <h1>BitSet.prototype.nextClearBit ( [ _from_ ] )</h1>
+        <p>This method performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. Let _position_ be ? ValidateIntegerArgument(_from_, 0).
+          1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+          1. Return 𝔽(FindNextBit(_bs_, _position_, GetBitSetLength(_bsRecord_), 0)).
+        </emu-alg>
+        <emu-note>
+          <p>The result is -1 when every bit from _from_ to the end of the BitSet is set. It is never the BitSet's length.</p>
+        </emu-note>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype.nextsetbit">
+        <h1>BitSet.prototype.nextSetBit ( [ _from_ ] )</h1>
+        <p>This method performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. Let _position_ be ? ValidateIntegerArgument(_from_, 0).
+          1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+          1. Return 𝔽(FindNextBit(_bs_, _position_, GetBitSetLength(_bsRecord_), 1)).
+        </emu-alg>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype.previousclearbit">
+        <h1>BitSet.prototype.previousClearBit ( [ _from_ ] )</h1>
+        <p>This method performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. Let _position_ be ? ValidateIntegerArgument(_from_, ~unspecified~).
+          1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+          1. Let _length_ be GetBitSetLength(_bsRecord_).
+          1. If _position_ is ~unspecified~, set _position_ to _length_ - 1.
+          1. Else, set _position_ to min(_position_, _length_ - 1).
+          1. Return 𝔽(FindPreviousBit(_bs_, _position_, 0)).
+        </emu-alg>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype.previoussetbit">
+        <h1>BitSet.prototype.previousSetBit ( [ _from_ ] )</h1>
+        <p>This method performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. Let _position_ be ? ValidateIntegerArgument(_from_, ~unspecified~).
+          1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+          1. Let _length_ be GetBitSetLength(_bsRecord_).
+          1. If _position_ is ~unspecified~, set _position_ to _length_ - 1.
+          1. Else, set _position_ to min(_position_, _length_ - 1).
+          1. Return 𝔽(FindPreviousBit(_bs_, _position_, 1)).
+        </emu-alg>
+      </emu-clause>
+    </emu-clause>
+
+    <emu-clause id="sec-bitset-prototype-in-place-bitwise-methods">
+      <h1>In-place Bitwise Methods</h1>
+      <p>The methods in this section require _other_ to be a BitSet. They never call user code after argument validation.</p>
+
+      <emu-clause id="sec-bitset.prototype.and">
+        <h1>BitSet.prototype.and ( _other_ )</h1>
+        <p>This method performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. Perform ? ThrowIfImmutable(_bs_).
+          1. Return ? BitSetBitwiseInPlace(_bs_, _other_, ~and~).
+        </emu-alg>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype.andnot">
+        <h1>BitSet.prototype.andNot ( _other_ )</h1>
+        <p>This method performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. Perform ? ThrowIfImmutable(_bs_).
+          1. Return ? BitSetBitwiseInPlace(_bs_, _other_, ~and-not~).
+        </emu-alg>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype.not">
+        <h1>BitSet.prototype.not ( )</h1>
+        <p>This method performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. Perform ? ThrowIfImmutable(_bs_).
+          1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+          1. Let _length_ be GetBitSetLength(_bsRecord_).
+          1. For each integer _k_ such that 0 ≤ _k_ < _length_, in ascending order, do
+            1. Perform SetBit(_bs_, _k_, 1 - GetBit(_bs_, _k_)).
+          1. Return _bs_.
+        </emu-alg>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype.or">
+        <h1>BitSet.prototype.or ( _other_ )</h1>
+        <p>This method performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. Perform ? ThrowIfImmutable(_bs_).
+          1. Return ? BitSetBitwiseInPlace(_bs_, _other_, ~or~).
+        </emu-alg>
+        <emu-note>
+          <p>If _other_ has a set bit at or beyond the length of the *this* value, a growable BitSet grows to fit _other_'s highest set bit, not _other_'s length. A non-growable BitSet throws a *RangeError* before writing anything.</p>
+        </emu-note>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype.shiftleft">
+        <h1>BitSet.prototype.shiftLeft ( _n_ )</h1>
+        <p>This method moves each bit _k_ to index _k_ + _n_. Bits moved past the BitSet's length are dropped, the low bits are filled with zeros, and the BitSet never grows. It performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. Perform ? ThrowIfImmutable(_bs_).
+          1. Let _shift_ be ? ValidateIntegerArgument(_n_, ~required~).
+          1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+          1. Let _length_ be GetBitSetLength(_bsRecord_).
+          1. Let _members_ be GetBitSetMembers(_bsRecord_).
+          1. For each integer _k_ such that 0 ≤ _k_ < _length_, in ascending order, do
+            1. If _k_ - _shift_ ≥ 0 and _members_ contains _k_ - _shift_, let _newBit_ be 1; else let _newBit_ be 0.
+            1. Perform SetBit(_bs_, _k_, _newBit_).
+          1. Return _bs_.
+        </emu-alg>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype.shiftright">
+        <h1>BitSet.prototype.shiftRight ( _n_ )</h1>
+        <p>This method moves each bit _k_ to index _k_ - _n_. Bits moved below index 0 are dropped and the high bits are filled with zeros. It performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. Perform ? ThrowIfImmutable(_bs_).
+          1. Let _shift_ be ? ValidateIntegerArgument(_n_, ~required~).
+          1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+          1. Let _length_ be GetBitSetLength(_bsRecord_).
+          1. Let _members_ be GetBitSetMembers(_bsRecord_).
+          1. For each integer _k_ such that 0 ≤ _k_ < _length_, in ascending order, do
+            1. If _members_ contains _k_ + _shift_, let _newBit_ be 1; else let _newBit_ be 0.
+            1. Perform SetBit(_bs_, _k_, _newBit_).
+          1. Return _bs_.
+        </emu-alg>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype.xor">
+        <h1>BitSet.prototype.xor ( _other_ )</h1>
+        <p>This method performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. Perform ? ThrowIfImmutable(_bs_).
+          1. Return ? BitSetBitwiseInPlace(_bs_, _other_, ~xor~).
+        </emu-alg>
+      </emu-clause>
+    </emu-clause>
+
+    <emu-clause id="sec-bitset-prototype-set-algebra-methods">
+      <h1>Set Algebra Methods</h1>
+      <p>Each method in this section has two branches. If _other_ is a BitSet, the method reads both operands directly. That branch calls no user code: it does only brand checks, bounds checks, reads of the two buffers, and the allocation of a new buffer. Missing bits of the shorter operand count as 0. Otherwise the method uses GetSetRecord and the algorithm shape of the matching Set.prototype method. After GetSetRecord and the bounds check, it takes a snapshot of the members of the *this* value and consults only that snapshot. This means user code in `has`, `keys`, or `next` cannot observe or break the algorithm. Values from _other_ that are not valid bit indices are never members of a BitSet.</p>
+      <p>The copying methods return a new %BitSet% created by AllocateBitSetResult. They never return a shared or immutable BitSet.</p>
+
+      <emu-clause id="sec-bitset.prototype.difference">
+        <h1>BitSet.prototype.difference ( _other_ )</h1>
+        <p>This method performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. If _other_ is an Object and _other_ has a [[BitSet]] internal slot, then
+            1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+            1. Let _otherRecord_ be ? ValidateBitSet(_other_, ~seq-cst~).
+            1. NOTE: The remaining steps of this branch call no user code.
+            1. Let _thisLength_ be GetBitSetLength(_bsRecord_).
+            1. Let _otherLength_ be GetBitSetLength(_otherRecord_).
+            1. Let _result_ be ? AllocateBitSetResult(_bs_, GetBitSetByteLength(_bsRecord_)).
+            1. For each integer _k_ such that 0 ≤ _k_ < _thisLength_, in ascending order, do
+              1. If GetBit(_bs_, _k_) is 1, and _k_ ≥ _otherLength_ or GetBit(_other_, _k_) is 0, perform SetBit(_result_, _k_, 1).
+            1. Return _result_.
+          1. Let _otherRec_ be ? GetSetRecord(_other_).
+          1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+          1. Let _thisMembers_ be GetBitSetMembers(_bsRecord_).
+          1. Let _resultMembers_ be a copy of _thisMembers_.
+          1. If the number of elements in _thisMembers_ ≤ _otherRec_.[[Size]], then
+            1. For each element _e_ of _thisMembers_, do
+              1. Let _inOther_ be ToBoolean(? Call(_otherRec_.[[Has]], _otherRec_.[[SetObject]], « 𝔽(_e_) »)).
+              1. If _inOther_ is *true*, remove _e_ from _resultMembers_.
+          1. Else,
+            1. Let _keysIter_ be ? GetIteratorFromMethod(_otherRec_.[[SetObject]], _otherRec_.[[Keys]]).
+            1. Let _next_ be ~not-started~.
+            1. Repeat, while _next_ is not ~done~,
+              1. Set _next_ to ? IteratorStepValue(_keysIter_).
+              1. If _next_ is not ~done~ and IsValidBitIndex(_next_) is *true*, then
+                1. If _resultMembers_ contains ℝ(_next_), remove ℝ(_next_) from _resultMembers_.
+          1. Let _result_ be ? AllocateBitSetResult(_bs_, GetBitSetByteLength(_bsRecord_)).
+          1. For each element _m_ of _resultMembers_, do
+            1. Perform SetBit(_result_, _m_, 1).
+          1. Return _result_.
+        </emu-alg>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype.intersection">
+        <h1>BitSet.prototype.intersection ( _other_ )</h1>
+        <p>This method performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. If _other_ is an Object and _other_ has a [[BitSet]] internal slot, then
+            1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+            1. Let _otherRecord_ be ? ValidateBitSet(_other_, ~seq-cst~).
+            1. NOTE: The remaining steps of this branch call no user code.
+            1. Let _thisLength_ be GetBitSetLength(_bsRecord_).
+            1. Let _otherLength_ be GetBitSetLength(_otherRecord_).
+            1. Let _result_ be ? AllocateBitSetResult(_bs_, GetBitSetByteLength(_bsRecord_)).
+            1. For each integer _k_ such that 0 ≤ _k_ < min(_thisLength_, _otherLength_), in ascending order, do
+              1. If GetBit(_bs_, _k_) is 1 and GetBit(_other_, _k_) is 1, perform SetBit(_result_, _k_, 1).
+            1. Return _result_.
+          1. Let _otherRec_ be ? GetSetRecord(_other_).
+          1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+          1. Let _thisMembers_ be GetBitSetMembers(_bsRecord_).
+          1. Let _resultMembers_ be a new empty List.
+          1. If the number of elements in _thisMembers_ ≤ _otherRec_.[[Size]], then
+            1. For each element _e_ of _thisMembers_, do
+              1. Let _inOther_ be ToBoolean(? Call(_otherRec_.[[Has]], _otherRec_.[[SetObject]], « 𝔽(_e_) »)).
+              1. If _inOther_ is *true*, append _e_ to _resultMembers_.
+          1. Else,
+            1. Let _keysIter_ be ? GetIteratorFromMethod(_otherRec_.[[SetObject]], _otherRec_.[[Keys]]).
+            1. Let _next_ be ~not-started~.
+            1. Repeat, while _next_ is not ~done~,
+              1. Set _next_ to ? IteratorStepValue(_keysIter_).
+              1. If _next_ is not ~done~ and IsValidBitIndex(_next_) is *true*, then
+                1. Let _k_ be ℝ(_next_).
+                1. NOTE: Because _other_ is an arbitrary object, its *"keys"* iterator can produce the same value more than once.
+                1. If _thisMembers_ contains _k_ and _resultMembers_ does not contain _k_, append _k_ to _resultMembers_.
+          1. Let _result_ be ? AllocateBitSetResult(_bs_, GetBitSetByteLength(_bsRecord_)).
+          1. For each element _m_ of _resultMembers_, do
+            1. Perform SetBit(_result_, _m_, 1).
+          1. Return _result_.
+        </emu-alg>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype.symmetricdifference">
+        <h1>BitSet.prototype.symmetricDifference ( _other_ )</h1>
+        <p>This method performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. If _other_ is an Object and _other_ has a [[BitSet]] internal slot, then
+            1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+            1. Let _otherRecord_ be ? ValidateBitSet(_other_, ~seq-cst~).
+            1. NOTE: The remaining steps of this branch call no user code.
+            1. Let _thisLength_ be GetBitSetLength(_bsRecord_).
+            1. Let _otherLength_ be GetBitSetLength(_otherRecord_).
+            1. Let _resultByteLength_ be max(GetBitSetByteLength(_bsRecord_), GetBitSetByteLength(_otherRecord_)).
+            1. Let _result_ be ? AllocateBitSetResult(_bs_, _resultByteLength_).
+            1. For each integer _k_ such that 0 ≤ _k_ < _resultByteLength_ × 8, in ascending order, do
+              1. If _k_ < _thisLength_, let _a_ be GetBit(_bs_, _k_); else let _a_ be 0.
+              1. If _k_ < _otherLength_, let _b_ be GetBit(_other_, _k_); else let _b_ be 0.
+              1. If _a_ ≠ _b_, perform SetBit(_result_, _k_, 1).
+            1. Return _result_.
+          1. Let _otherRec_ be ? GetSetRecord(_other_).
+          1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+          1. Let _thisMembers_ be GetBitSetMembers(_bsRecord_).
+          1. Let _keysIter_ be ? GetIteratorFromMethod(_otherRec_.[[SetObject]], _otherRec_.[[Keys]]).
+          1. Let _resultMembers_ be a copy of _thisMembers_.
+          1. Let _next_ be ~not-started~.
+          1. Repeat, while _next_ is not ~done~,
+            1. Set _next_ to ? IteratorStepValue(_keysIter_).
+            1. If _next_ is not ~done~, then
+              1. If IsValidBitIndex(_next_) is *false*, then
+                1. NOTE: A value that is not a valid bit index is never a member of the *this* value, so it would have to be added to the result, which a BitSet cannot hold.
+                1. Let _error_ be ThrowCompletion(a newly created *TypeError* object).
+                1. Return ? IteratorClose(_keysIter_, _error_).
+              1. Let _k_ be ℝ(_next_).
+              1. If _thisMembers_ contains _k_, then
+                1. If _resultMembers_ contains _k_, remove _k_ from _resultMembers_.
+              1. Else,
+                1. If _resultMembers_ does not contain _k_, append _k_ to _resultMembers_.
+          1. Let _resultByteLength_ be max(GetBitSetByteLength(_bsRecord_), ByteLengthForMembers(_resultMembers_)).
+          1. Let _result_ be ? AllocateBitSetResult(_bs_, _resultByteLength_).
+          1. For each element _m_ of _resultMembers_, do
+            1. Perform SetBit(_result_, _m_, 1).
+          1. Return _result_.
+        </emu-alg>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype.union">
+        <h1>BitSet.prototype.union ( _other_ )</h1>
+        <p>This method performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. If _other_ is an Object and _other_ has a [[BitSet]] internal slot, then
+            1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+            1. Let _otherRecord_ be ? ValidateBitSet(_other_, ~seq-cst~).
+            1. NOTE: The remaining steps of this branch call no user code.
+            1. Let _thisLength_ be GetBitSetLength(_bsRecord_).
+            1. Let _otherLength_ be GetBitSetLength(_otherRecord_).
+            1. Let _resultByteLength_ be max(GetBitSetByteLength(_bsRecord_), GetBitSetByteLength(_otherRecord_)).
+            1. Let _result_ be ? AllocateBitSetResult(_bs_, _resultByteLength_).
+            1. For each integer _k_ such that 0 ≤ _k_ < _resultByteLength_ × 8, in ascending order, do
+              1. If _k_ < _thisLength_, let _a_ be GetBit(_bs_, _k_); else let _a_ be 0.
+              1. If _k_ < _otherLength_, let _b_ be GetBit(_other_, _k_); else let _b_ be 0.
+              1. If _a_ is 1 or _b_ is 1, perform SetBit(_result_, _k_, 1).
+            1. Return _result_.
+          1. Let _otherRec_ be ? GetSetRecord(_other_).
+          1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+          1. Let _thisMembers_ be GetBitSetMembers(_bsRecord_).
+          1. Let _keysIter_ be ? GetIteratorFromMethod(_otherRec_.[[SetObject]], _otherRec_.[[Keys]]).
+          1. Let _resultMembers_ be a copy of _thisMembers_.
+          1. Let _next_ be ~not-started~.
+          1. Repeat, while _next_ is not ~done~,
+            1. Set _next_ to ? IteratorStepValue(_keysIter_).
+            1. If _next_ is not ~done~, then
+              1. If IsValidBitIndex(_next_) is *false*, then
+                1. Let _error_ be ThrowCompletion(a newly created *TypeError* object).
+                1. Return ? IteratorClose(_keysIter_, _error_).
+              1. Let _k_ be ℝ(_next_).
+              1. If _resultMembers_ does not contain _k_, append _k_ to _resultMembers_.
+          1. Let _resultByteLength_ be max(GetBitSetByteLength(_bsRecord_), ByteLengthForMembers(_resultMembers_)).
+          1. Let _result_ be ? AllocateBitSetResult(_bs_, _resultByteLength_).
+          1. For each element _m_ of _resultMembers_, do
+            1. Perform SetBit(_result_, _m_, 1).
+          1. Return _result_.
+        </emu-alg>
+      </emu-clause>
+    </emu-clause>
+
+    <emu-clause id="sec-bitset-prototype-predicates">
+      <h1>Predicates</h1>
+
+      <emu-clause id="sec-bitset.prototype.equals">
+        <h1>BitSet.prototype.equals ( _other_ )</h1>
+        <p>This method returns *true* if the *this* value and _other_ have the same members. Their capacities may differ. It performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. Perform ? RequireInternalSlot(_other_, [[BitSet]]).
+          1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+          1. Let _otherRecord_ be ? ValidateBitSet(_other_, ~seq-cst~).
+          1. NOTE: The remaining steps call no user code.
+          1. Let _thisLength_ be GetBitSetLength(_bsRecord_).
+          1. Let _otherLength_ be GetBitSetLength(_otherRecord_).
+          1. For each integer _k_ such that 0 ≤ _k_ < max(_thisLength_, _otherLength_), in ascending order, do
+            1. If _k_ < _thisLength_, let _a_ be GetBit(_bs_, _k_); else let _a_ be 0.
+            1. If _k_ < _otherLength_, let _b_ be GetBit(_other_, _k_); else let _b_ be 0.
+            1. If _a_ ≠ _b_, return *false*.
+          1. Return *true*.
+        </emu-alg>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype.isdisjointfrom">
+        <h1>BitSet.prototype.isDisjointFrom ( _other_ )</h1>
+        <p>This method performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. If _other_ is an Object and _other_ has a [[BitSet]] internal slot, then
+            1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+            1. Let _otherRecord_ be ? ValidateBitSet(_other_, ~seq-cst~).
+            1. NOTE: The remaining steps of this branch call no user code.
+            1. Let _thisLength_ be GetBitSetLength(_bsRecord_).
+            1. Let _otherLength_ be GetBitSetLength(_otherRecord_).
+            1. For each integer _k_ such that 0 ≤ _k_ < min(_thisLength_, _otherLength_), in ascending order, do
+              1. If GetBit(_bs_, _k_) is 1 and GetBit(_other_, _k_) is 1, return *false*.
+            1. Return *true*.
+          1. Let _otherRec_ be ? GetSetRecord(_other_).
+          1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+          1. Let _thisMembers_ be GetBitSetMembers(_bsRecord_).
+          1. If the number of elements in _thisMembers_ ≤ _otherRec_.[[Size]], then
+            1. For each element _e_ of _thisMembers_, do
+              1. Let _inOther_ be ToBoolean(? Call(_otherRec_.[[Has]], _otherRec_.[[SetObject]], « 𝔽(_e_) »)).
+              1. If _inOther_ is *true*, return *false*.
+          1. Else,
+            1. Let _keysIter_ be ? GetIteratorFromMethod(_otherRec_.[[SetObject]], _otherRec_.[[Keys]]).
+            1. Let _next_ be ~not-started~.
+            1. Repeat, while _next_ is not ~done~,
+              1. Set _next_ to ? IteratorStepValue(_keysIter_).
+              1. If _next_ is not ~done~ and IsValidBitIndex(_next_) is *true* and _thisMembers_ contains ℝ(_next_), then
+                1. Perform ? IteratorClose(_keysIter_, NormalCompletion(~unused~)).
+                1. Return *false*.
+          1. Return *true*.
+        </emu-alg>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype.issubsetof">
+        <h1>BitSet.prototype.isSubsetOf ( _other_ )</h1>
+        <p>This method performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. If _other_ is an Object and _other_ has a [[BitSet]] internal slot, then
+            1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+            1. Let _otherRecord_ be ? ValidateBitSet(_other_, ~seq-cst~).
+            1. NOTE: The remaining steps of this branch call no user code.
+            1. Let _thisLength_ be GetBitSetLength(_bsRecord_).
+            1. Let _otherLength_ be GetBitSetLength(_otherRecord_).
+            1. For each integer _k_ such that 0 ≤ _k_ < _thisLength_, in ascending order, do
+              1. If GetBit(_bs_, _k_) is 1, and _k_ ≥ _otherLength_ or GetBit(_other_, _k_) is 0, return *false*.
+            1. Return *true*.
+          1. Let _otherRec_ be ? GetSetRecord(_other_).
+          1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+          1. Let _thisMembers_ be GetBitSetMembers(_bsRecord_).
+          1. If the number of elements in _thisMembers_ > _otherRec_.[[Size]], return *false*.
+          1. For each element _e_ of _thisMembers_, do
+            1. Let _inOther_ be ToBoolean(? Call(_otherRec_.[[Has]], _otherRec_.[[SetObject]], « 𝔽(_e_) »)).
+            1. If _inOther_ is *false*, return *false*.
+          1. Return *true*.
+        </emu-alg>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype.issupersetof">
+        <h1>BitSet.prototype.isSupersetOf ( _other_ )</h1>
+        <p>This method performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. If _other_ is an Object and _other_ has a [[BitSet]] internal slot, then
+            1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+            1. Let _otherRecord_ be ? ValidateBitSet(_other_, ~seq-cst~).
+            1. NOTE: The remaining steps of this branch call no user code.
+            1. Let _thisLength_ be GetBitSetLength(_bsRecord_).
+            1. Let _otherLength_ be GetBitSetLength(_otherRecord_).
+            1. For each integer _k_ such that 0 ≤ _k_ < _otherLength_, in ascending order, do
+              1. If GetBit(_other_, _k_) is 1, and _k_ ≥ _thisLength_ or GetBit(_bs_, _k_) is 0, return *false*.
+            1. Return *true*.
+          1. Let _otherRec_ be ? GetSetRecord(_other_).
+          1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+          1. Let _thisMembers_ be GetBitSetMembers(_bsRecord_).
+          1. If the number of elements in _thisMembers_ < _otherRec_.[[Size]], return *false*.
+          1. Let _keysIter_ be ? GetIteratorFromMethod(_otherRec_.[[SetObject]], _otherRec_.[[Keys]]).
+          1. Let _next_ be ~not-started~.
+          1. Repeat, while _next_ is not ~done~,
+            1. Set _next_ to ? IteratorStepValue(_keysIter_).
+            1. If _next_ is not ~done~, then
+              1. If IsValidBitIndex(_next_) is *false* or _thisMembers_ does not contain ℝ(_next_), then
+                1. Perform ? IteratorClose(_keysIter_, NormalCompletion(~unused~)).
+                1. Return *false*.
+          1. Return *true*.
+        </emu-alg>
+      </emu-clause>
+    </emu-clause>
+
+    <emu-clause id="sec-bitset-prototype-copying-and-iteration">
+      <h1>Copying and Iteration Methods</h1>
+
+      <emu-clause id="sec-bitset.prototype.constructor">
+        <h1>BitSet.prototype.constructor</h1>
+        <p>The initial value of `BitSet.prototype.constructor` is %BitSet%.</p>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype.entries">
+        <h1>BitSet.prototype.entries ( )</h1>
+        <p>This method performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Return ? CreateBitSetIterator(_bs_, ~key+value~).
+        </emu-alg>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype.foreach">
+        <h1>BitSet.prototype.forEach ( _callback_ [ , _thisArg_ ] )</h1>
+        <p>This method performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. If IsCallable(_callback_) is *false*, throw a *TypeError* exception.
+          1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+          1. Let _cursor_ be 0.
+          1. Repeat,
+            1. Let _k_ be FindNextBit(_bs_, _cursor_, GetBitSetLength(_bsRecord_), 1).
+            1. If _k_ = -1, return *undefined*.
+            1. Set _cursor_ to _k_ + 1.
+            1. Perform ? Call(_callback_, _thisArg_, « 𝔽(_k_), 𝔽(_k_), _bs_ »).
+            1. NOTE: _callback_ may have mutated, resized, or detached the buffer, so the bounds are checked again.
+            1. Set _bsRecord_ to ? ValidateBitSet(_bs_, ~seq-cst~).
+        </emu-alg>
+        <emu-note>
+          <p>Members are visited in ascending order. Members that _callback_ adds above the current index are visited; members it removes before they are reached are not. If the BitSet shrinks, iteration ends early. If it becomes out of bounds, a *TypeError* is thrown.</p>
+        </emu-note>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype.keys">
+        <h1>BitSet.prototype.keys ( )</h1>
+        <p>The initial value of the *"keys"* property is %BitSet.prototype.values%, defined in <emu-xref href="#sec-bitset.prototype.values"></emu-xref>.</p>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype.slice">
+        <h1>BitSet.prototype.slice ( [ _start_ [ , _end_ ] ] )</h1>
+        <p>This method returns a new BitSet whose bit _k_ is bit _start_ + _k_ of the *this* value. It performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_bs_, [[BitSet]]).
+          1. Let _first_ be ? ValidateIntegerArgument(_start_, 0).
+          1. Let _final_ be ? ValidateIntegerArgument(_end_, ~unspecified~).
+          1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+          1. Let _length_ be GetBitSetLength(_bsRecord_).
+          1. If _final_ is ~unspecified~, set _final_ to _length_.
+          1. Set _first_ to min(_first_, _length_).
+          1. Set _final_ to min(_final_, _length_).
+          1. Let _count_ be max(_final_ - _first_, 0).
+          1. NOTE: The remaining steps call no user code.
+          1. Let _result_ be ? AllocateBitSetResult(_bs_, floor((_count_ + 7) / 8)).
+          1. For each integer _k_ such that 0 ≤ _k_ < _count_, in ascending order, do
+            1. If GetBit(_bs_, _first_ + _k_) is 1, perform SetBit(_result_, _k_, 1).
+          1. Return _result_.
+        </emu-alg>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype.values">
+        <h1>BitSet.prototype.values ( )</h1>
+        <p>This method performs the following steps when called:</p>
+        <emu-alg>
+          1. Let _bs_ be the *this* value.
+          1. Return ? CreateBitSetIterator(_bs_, ~value~).
+        </emu-alg>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype-%symbol.iterator%">
+        <h1>BitSet.prototype [ %Symbol.iterator% ] ( )</h1>
+        <p>The initial value of the %Symbol.iterator% property is %BitSet.prototype.values%, defined in <emu-xref href="#sec-bitset.prototype.values"></emu-xref>.</p>
+      </emu-clause>
+
+      <emu-clause id="sec-bitset.prototype-%symbol.tostringtag%">
+        <h1>BitSet.prototype [ %Symbol.toStringTag% ]</h1>
+        <p>The initial value of the %Symbol.toStringTag% property is the String value *"BitSet"*.</p>
+        <p>This property has the attributes { [[Writable]]: *false*, [[Enumerable]]: *false*, [[Configurable]]: *true* }.</p>
+      </emu-clause>
+    </emu-clause>
+  </emu-clause>
+
+  <emu-clause id="sec-properties-of-bitset-instances">
+    <h1>Properties of BitSet Instances</h1>
+    <p>BitSet instances are ordinary objects that inherit properties from the BitSet prototype object. BitSet instances each have [[BitSet]], [[ViewedArrayBuffer]], [[ByteLength]], and [[ByteOffset]] internal slots. [[ByteLength]] is either a non-negative integer or ~auto~; ~auto~ means the BitSet tracks the length of its buffer.</p>
+    <emu-note>
+      <p>The value of the [[BitSet]] internal slot is not used within this specification. The presence of that internal slot is used to identify objects created using the BitSet constructor. A BitSet has no separate length slot: its length in bits is always 8 times its byte length. Applying `Object.freeze` to a BitSet has no effect on its bits; only the backing buffer controls whether the bits can change.</p>
+    </emu-note>
+  </emu-clause>
+
+  <emu-clause id="sec-bitset-iterator-objects">
+    <h1>BitSet Iterator Objects</h1>
+    <p>A BitSet Iterator is an ordinary object, with the structure defined below, that represents a specific iteration over some specific BitSet instance object. There is not a named constructor for BitSet Iterator objects. Instead, BitSet Iterator objects are created by calling certain methods of BitSet instance objects.</p>
+
+    <emu-clause id="sec-createbitsetiterator" type="abstract operation">
+      <h1>
+        CreateBitSetIterator (
+          _bs_: an ECMAScript language value,
+          _kind_: ~key+value~ or ~value~,
+        ): either a normal completion containing an Object or a throw completion
+      </h1>
+      <dl class="header">
+        <dt>description</dt>
+        <dd>It is used to create iterator objects for BitSet methods that return such iterators.</dd>
+      </dl>
+      <emu-alg>
+        1. Perform ? ValidateBitSet(_bs_, ~seq-cst~).
+        1. Let _iterator_ be OrdinaryObjectCreate(%BitSetIteratorPrototype%, « [[IteratedBitSet]], [[BitSetNextIndex]], [[BitSetIterationKind]] »).
+        1. Set _iterator_.[[IteratedBitSet]] to _bs_.
+        1. Set _iterator_.[[BitSetNextIndex]] to 0.
+        1. Set _iterator_.[[BitSetIterationKind]] to _kind_.
+        1. Return _iterator_.
+      </emu-alg>
+    </emu-clause>
+
+    <emu-clause id="sec-%bitsetiteratorprototype%-object">
+      <h1>The %BitSetIteratorPrototype% Object</h1>
+      <p>The <dfn>%BitSetIteratorPrototype%</dfn> object:</p>
+      <ul>
+        <li>has properties that are inherited by all BitSet Iterator objects.</li>
+        <li>is an ordinary object.</li>
+        <li>has a [[Prototype]] internal slot whose value is %Iterator.prototype%.</li>
+        <li>has the following properties:</li>
+      </ul>
+
+      <emu-clause id="sec-%bitsetiteratorprototype%.next">
+        <h1>%BitSetIteratorPrototype%.next ( )</h1>
+        <emu-alg>
+          1. Let _iteratorObj_ be the *this* value.
+          1. Perform ? RequireInternalSlot(_iteratorObj_, [[IteratedBitSet]]).
+          1. Let _bs_ be _iteratorObj_.[[IteratedBitSet]].
+          1. If _bs_ is *undefined*, return CreateIteratorResultObject(*undefined*, *true*).
+          1. Let _bsRecord_ be ? ValidateBitSet(_bs_, ~seq-cst~).
+          1. Let _cursor_ be _iteratorObj_.[[BitSetNextIndex]].
+          1. Let _k_ be FindNextBit(_bs_, _cursor_, GetBitSetLength(_bsRecord_), 1).
+          1. If _k_ = -1, then
+            1. Set _iteratorObj_.[[IteratedBitSet]] to *undefined*.
+            1. Return CreateIteratorResultObject(*undefined*, *true*).
+          1. Set _iteratorObj_.[[BitSetNextIndex]] to _k_ + 1.
+          1. If _iteratorObj_.[[BitSetIterationKind]] is ~value~, then
+            1. Let _result_ be 𝔽(_k_).
+          1. Else,
+            1. Assert: _iteratorObj_.[[BitSetIterationKind]] is ~key+value~.
+            1. Let _result_ be CreateArrayFromList(« 𝔽(_k_), 𝔽(_k_) »).
+          1. Return CreateIteratorResultObject(_result_, *false*).
+        </emu-alg>
+        <emu-note>
+          <p>BitSet iterators are live. Each call reads the current length and continues from the index after the last one returned, so members added above the cursor are produced, and iteration ends early if the BitSet shrinks. As with TypedArray iterators, a call throws a *TypeError* if the BitSet is out of bounds. Once an iterator has returned a result with [[Done]] set to *true*, it stays done.</p>
+        </emu-note>
+      </emu-clause>
+
+      <emu-clause id="sec-%bitsetiteratorprototype%-%symbol.tostringtag%">
+        <h1>%BitSetIteratorPrototype% [ %Symbol.toStringTag% ]</h1>
+        <p>The initial value of the %Symbol.toStringTag% property is the String value *"BitSet Iterator"*.</p>
+        <p>This property has the attributes { [[Writable]]: *false*, [[Enumerable]]: *false*, [[Configurable]]: *true* }.</p>
+      </emu-clause>
+    </emu-clause>
+
+    <emu-clause id="sec-properties-of-bitset-iterator-instances">
+      <h1>Properties of BitSet Iterator Instances</h1>
+      <p>BitSet Iterator instances are ordinary objects that inherit properties from %BitSetIteratorPrototype%. BitSet Iterator instances are initially created with the internal slots listed in <emu-xref href="#table-internal-slots-of-bitset-iterator-instances"></emu-xref>.</p>
+      <emu-table id="table-internal-slots-of-bitset-iterator-instances" caption="Internal Slots of BitSet Iterator Instances">
+        <table>
+          <tr>
+            <th>Internal Slot</th>
+            <th>Type</th>
+            <th>Description</th>
+          </tr>
+          <tr>
+            <td>[[IteratedBitSet]]</td>
+            <td>a BitSet or *undefined*</td>
+            <td>The BitSet being iterated, or *undefined* once the iterator is done.</td>
+          </tr>
+          <tr>
+            <td>[[BitSetNextIndex]]</td>
+            <td>a non-negative integer</td>
+            <td>The bit index at which the next scan starts.</td>
+          </tr>
+          <tr>
+            <td>[[BitSetIterationKind]]</td>
+            <td>~key+value~ or ~value~</td>
+            <td>A value that identifies what is returned for each member.</td>
+          </tr>
+        </table>
+      </emu-table>
+    </emu-clause>
+  </emu-clause>
 </emu-clause>
